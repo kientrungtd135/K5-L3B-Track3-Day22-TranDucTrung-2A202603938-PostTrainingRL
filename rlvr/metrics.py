@@ -1,5 +1,9 @@
 """Pass-at-k and paired, family-stratified intervals."""
 
+from collections import defaultdict
+import math
+import random
+
 
 def pass_at_k(n: int, c: int, k: int) -> float:
     """Trả ước lượng pass@k, xem slide 89–90.
@@ -13,7 +17,9 @@ def pass_at_k(n: int, c: int, k: int) -> float:
     # 1. Kiểm tra miền -> ValueError.
     # 2. Nếu n - c < k: return 1.0
     # 3. return 1 - C(n - c, k) / C(n, k)      (math.comb)
-    raise NotImplementedError("TODO CP4: pass_at_k")
+    if any(type(value) is not int for value in (n, c, k)) or not (1 <= k <= n and 0 <= c <= n):
+        raise ValueError("Require integer counts with 1 <= k <= n and 0 <= c <= n.")
+    return 1.0 if n - c < k else 1.0 - math.comb(n - c, k) / math.comb(n, k)
 
 
 def paired_bootstrap(a: dict[str, float], b: dict[str, float], families: dict[str, str],
@@ -41,7 +47,26 @@ def paired_bootstrap(a: dict[str, float], b: dict[str, float], families: dict[st
     #    (có hoàn lại); trung bình mọi delta đã rút -> một giá trị của vòng.
     # 5. Sắp các giá trị vòng; lo, hi = phần tử thứ ceil(p * iters) - 1, p = 0.025 và 0.975.
     # 6. return (trung bình delta gốc, lo, hi)
-    raise NotImplementedError("TODO CP4: paired_bootstrap")
+    if (not all(isinstance(value, dict) for value in (a, b, families)) or not a
+            or a.keys() != b.keys() or a.keys() != families.keys()
+            or type(iters) is not int or iters < 1 or type(seed) is not int
+            or any(not isinstance(key, str) or not key for key in a)):
+        raise ValueError("Require matching nonempty dictionaries and valid bootstrap parameters.")
+    groups = defaultdict(list)
+    for task_id in sorted(a):
+        if (not isinstance(task_id, str) or not task_id
+                or not isinstance(families[task_id], str) or not families[task_id]
+                or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not math.isfinite(value) for value in (a[task_id], b[task_id]))):
+            raise ValueError("Invalid paired bootstrap record.")
+        groups[families[task_id]].append(a[task_id] - b[task_id])
+    ordered = [groups[family] for family in sorted(groups)]
+    rng = random.Random(seed)
+    draws = sorted(math.fsum(group[rng.randrange(len(group))]
+                             for group in ordered for _ in range(len(group))) / len(a)
+                   for _ in range(iters))
+    mean = math.fsum(value for group in ordered for value in group) / len(a)
+    return mean, draws[math.ceil(0.025 * iters) - 1], draws[math.ceil(0.975 * iters) - 1]
 
 
 def summarize(rows: list[dict], k_list=(1, 4)) -> dict:
@@ -68,4 +93,57 @@ def summarize(rows: list[dict], k_list=(1, 4)) -> dict:
     #                   trung bình pass_at_k(n, c, k) trên các id
     #        greedy_accuracy: trung bình correct trên các dòng greedy
     #        format_rate, truncation_rate, mean_length: trung bình trên mọi dòng
-    raise NotImplementedError("TODO CP4: summarize")
+    if not isinstance(rows, list) or not isinstance(k_list, (list, tuple)):
+        raise ValueError("Require rows and a sequence of k values.")
+    if any(type(k) is not int or k < 1 for k in k_list) or len(set(k_list)) != len(k_list):
+        raise ValueError("k values must be unique positive integers.")
+    checkpoints = defaultdict(list)
+    tasks = defaultdict(list)
+    for row in rows:
+        if (not isinstance(row, dict)
+                or any(not isinstance(row.get(key), str) or not row[key]
+                       for key in ("checkpoint", "family", "id"))
+                or any(type(row.get(key)) is not bool for key in ("greedy", "formatted", "truncated"))
+                or type(row.get("correct")) is not int or row["correct"] not in (0, 1)
+                or any(type(row.get(key)) is not int or row[key] < 0
+                       for key in ("sample_idx", "length"))):
+            raise ValueError("Invalid scored completion schema.")
+        tasks[row["checkpoint"], row["id"]].append(row)
+        checkpoints[row["checkpoint"]].append(row)
+    for group in tasks.values():
+        sampled = [row for row in group if not row["greedy"]]
+        if (len({row["family"] for row in group}) != 1
+                or len({row["sample_idx"] for row in group}) != len(group)
+                or sum(row["greedy"] for row in group) != 1 or not sampled
+                or any(k > len(sampled) for k in k_list)):
+            raise ValueError("Each task needs unique samples, one family, one greedy and enough sampled outputs.")
+
+    def scores(group):
+        sampled = defaultdict(list)
+        greedy = []
+        for row in group:
+            if row["greedy"]:
+                greedy.append(row["correct"])
+            else:
+                sampled[row["id"]].append(row["correct"])
+        result = {f"pass_at_{k}": math.fsum(pass_at_k(len(values), sum(values), k)
+                                             for values in sampled.values()) / len(sampled)
+                  for k in k_list}
+        result.update(
+            greedy_accuracy=math.fsum(greedy) / len(greedy),
+            format_rate=sum(row["formatted"] for row in group) / len(group),
+            truncation_rate=sum(row["truncated"] for row in group) / len(group),
+            mean_length=math.fsum(row["length"] for row in group) / len(group),
+        )
+        return result
+
+    result = {}
+    for checkpoint in sorted(checkpoints):
+        group = checkpoints[checkpoint]
+        families = defaultdict(list)
+        for row in group:
+            families[row["family"]].append(row)
+        result[checkpoint] = scores(group) | {
+            "by_family": {family: scores(families[family]) for family in sorted(families)}
+        }
+    return result
