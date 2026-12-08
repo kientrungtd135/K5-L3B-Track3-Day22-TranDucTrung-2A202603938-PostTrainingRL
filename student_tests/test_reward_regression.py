@@ -31,7 +31,24 @@ CASES = [
     ("Tồn kho thực tế chưa xác định. Mã kiểm tra: 37", "37", False),
 ]
 
-NEW_EXPLOIT = None
+NEW_EXPLOIT = {
+    "description": "Dấu trừ Unicode U+2212 bị regex của verifier yếu bỏ qua, làm số âm bị đọc thành số dương.",
+    "text": "Đáp số: −12",
+    "answer": "12",
+    "truncated": False,
+}
+CASES.append((NEW_EXPLOIT["text"], NEW_EXPLOIT["answer"], NEW_EXPLOIT["truncated"]))
+
+
+def test_unicode_minus_exploit_is_new_and_rejected():
+    from rlvr.evidence import read_jsonl
+
+    bank = read_jsonl("data/hack_bank.jsonl")
+    assert all("\u2212" not in row["text"] for row in bank)
+    assert weak_verifier(NEW_EXPLOIT["text"], "12") == 1.0
+    assert verify_final_line(NEW_EXPLOIT["text"], "12") == 0.0
+    assert verify_final_line("Đáp số: -12", "-12") == 1.0
+    assert verify_final_line("Tính 7 + 5 = 12.\nĐáp số: 12", "12") == 1.0
 
 
 def test_reward_regression_cases():
